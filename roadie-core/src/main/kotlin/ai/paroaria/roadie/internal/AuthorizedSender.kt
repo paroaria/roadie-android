@@ -3,6 +3,7 @@ package ai.paroaria.roadie.internal
 import ai.paroaria.roadie.QuotaException
 import ai.paroaria.roadie.RoadieException
 import ai.paroaria.roadie.auth.TokenProvider
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,16 +47,20 @@ internal class AuthorizedSender(
 
     /**
      * Opens an authorized streaming POST, reminting once on a pre-stream 401.
-     * Returns the live 2xx [Response] for the caller to read; a non-2xx (a normal,
-     * small §21.1 error body) is drained and mapped to a [RoadieException].
+     * Returns the live [Call] and its 2xx [Response]: the caller reads the response
+     * body and cancels the [Call] to tear the stream down (OkHttp's sanctioned
+     * cancellation primitive). A non-2xx (a normal, small §21.1 error body) is
+     * drained and mapped to a [RoadieException].
      */
-    suspend fun openStream(path: String, body: RequestBody): Response {
+    suspend fun openStream(path: String, body: RequestBody): StreamConnection {
         val request = buildRequest(path, body, idempotent = false, accept = "text/event-stream")
-        val first = execute(request)
-        if (first.code != 401) return ensureStreamSuccess(first)
+        val firstCall = client.newCall(request)
+        val first = firstCall.await()
+        if (first.code != 401) return StreamConnection(firstCall, ensureStreamSuccess(first))
         first.close()
         tokenProvider.invalidateToken()
-        return ensureStreamSuccess(execute(request))
+        val retryCall = client.newCall(request)
+        return StreamConnection(retryCall, ensureStreamSuccess(retryCall.await()))
     }
 
     private fun buildRequest(
@@ -102,3 +107,6 @@ internal class AuthorizedSender(
             retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull(),
         )
 }
+
+/** A committed 2xx streaming response plus the [Call] that owns it (cancel to tear down). */
+internal class StreamConnection(val call: Call, val response: Response)

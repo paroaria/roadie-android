@@ -4,12 +4,22 @@ import ai.paroaria.roadie.chat.ChatMessage
 import ai.paroaria.roadie.chat.ChatRequest
 import ai.paroaria.roadie.chat.ChatStreamEvent
 import ai.paroaria.roadie.chat.FinishReason
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -17,6 +27,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import java.util.concurrent.TimeUnit
 
 class ChatTest {
     private lateinit var server: MockWebServer
@@ -150,6 +162,67 @@ class ChatTest {
         assertEquals(2, events.size) // message_start, then the terminal error (nothing after)
         val error = assertInstanceOf(ChatStreamEvent.Error::class.java, events[1])
         assertInstanceOf(ProviderException::class.java, error.error)
+    }
+
+    @Test
+    fun `a mid-stream transport drop surfaces a connection error`() = runTest {
+        // 200 headers commit the stream, then the connection is dropped mid-body
+        // (chunked framing with no terminating chunk) — a raw IOException the pump
+        // must remap to a typed ApiConnectionException.
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .chunkedBody("data: {\"type\":\"content_delta\",\"index\":0,\"delta\":\"partial\"}\n\n", 16)
+                .onResponseBody(SocketEffect.CloseSocket())
+                .build(),
+        )
+
+        var thrown: Throwable? = null
+        try {
+            roadie().chat.stream(
+                ChatRequest(model = "smart", messages = listOf(ChatMessage.user("Hi"))),
+            ).toList()
+        } catch (e: Throwable) {
+            thrown = e
+        }
+        assertInstanceOf(ApiConnectionException::class.java, thrown)
+    }
+
+    @Test
+    @Timeout(15, unit = TimeUnit.SECONDS)
+    fun `cancelling the collector during a stalled read surfaces cancellation`() {
+        // Real time (runBlocking, not runTest) so the delay actually elapses.
+        runBlocking {
+            // Chunked framing (open-ended) held by a Stall: the client reads the
+            // first event, then blocks reading the next chunk that never arrives.
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .chunkedBody("data: {\"type\":\"content_delta\",\"index\":0,\"delta\":\"hi\"}\n\n", 64)
+                    .onResponseBody(SocketEffect.Stall)
+                    .build(),
+            )
+
+            val connected = CompletableDeferred<Unit>()
+            var caught: Throwable? = null
+            val job = launch(Dispatchers.IO) {
+                try {
+                    roadie().chat.stream(
+                        ChatRequest(model = "smart", messages = listOf(ChatMessage.user("Hi"))),
+                    ).onStart { connected.complete(Unit) }.collect { }
+                } catch (e: CancellationException) {
+                    caught = e
+                    throw e
+                }
+            }
+
+            connected.await()
+            delay(300) // let the pump connect and reach the blocking read on the stalled body
+            job.cancelAndJoin()
+            assertInstanceOf(CancellationException::class.java, caught)
+        }
     }
 
     @Test

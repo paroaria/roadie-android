@@ -14,6 +14,10 @@ internal object Backoff {
     private const val INITIAL_DELAY_MS = 400L
     const val MAX_DELAY_MS = 8_000L
 
+    // The exponential term is capped at MAX_DELAY_MS well before this many
+    // doublings, so clamping the shift here only prevents a Long overflow.
+    private const val MAX_SHIFT = 20
+
     /** Retryable HTTP status codes (pre-first-byte): rate limiting and server faults. */
     fun isRetryableStatus(status: Int): Boolean =
         status == 429 || status == 408 || status in 500..599
@@ -44,7 +48,10 @@ internal object Backoff {
         random: () -> Double = Math::random,
     ): Long {
         if (retryAfterMs != null) return retryAfterMs.coerceAtMost(MAX_DELAY_MS)
-        val exponential = (INITIAL_DELAY_MS shl (attempt - 1)).coerceAtMost(MAX_DELAY_MS)
+        // Clamp the shift so a pathological `attempt` can never overflow the Long
+        // (which would flip the delay negative); the result is capped anyway.
+        val shift = (attempt - 1).coerceIn(0, MAX_SHIFT)
+        val exponential = (INITIAL_DELAY_MS shl shift).coerceAtMost(MAX_DELAY_MS)
         val half = exponential / 2.0
         return (half + random() * half).toLong()
     }

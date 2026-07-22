@@ -65,4 +65,12 @@ class BackoffTest {
         val delay = Backoff.retryDelayMs(attempt = 20, retryAfterMs = null, random = { 1.0 })
         assertEquals(Backoff.MAX_DELAY_MS, delay)
     }
+
+    @Test
+    fun `a pathologically large attempt stays within bounds and never overflows negative`() {
+        for (attempt in intArrayOf(1, 32, 64, 1_000, Int.MAX_VALUE)) {
+            val delay = Backoff.retryDelayMs(attempt, retryAfterMs = null, random = { 1.0 })
+            assertTrue(delay in 0L..Backoff.MAX_DELAY_MS, "attempt $attempt produced $delay")
+        }
+    }
 }

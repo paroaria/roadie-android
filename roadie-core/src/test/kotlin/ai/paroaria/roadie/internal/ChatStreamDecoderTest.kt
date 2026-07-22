@@ -1,11 +1,13 @@
 package ai.paroaria.roadie.internal
 
+import ai.paroaria.roadie.ApiDecodingException
 import ai.paroaria.roadie.AuthenticationException
 import ai.paroaria.roadie.chat.ChatStreamEvent
 import ai.paroaria.roadie.chat.FinishReason
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -113,6 +115,15 @@ class ChatStreamDecoderTest {
         assertTrue(decoder.consume("""data: {"type":"content_delta","delta":"tail"}""").isEmpty())
         val event = eventsOf(decoder.flush()).single() as ChatStreamEvent.ContentDelta
         assertEquals("tail", event.delta)
+    }
+
+    @Test
+    fun `data lines accumulating past the 4 MiB cap without a separator throw`() {
+        // 1 MiB per line, no blank separator: the running total crosses 4 MiB.
+        val oneMiB = "data: " + "a".repeat(1024 * 1024)
+        assertThrows(ApiDecodingException::class.java) {
+            repeat(5) { decoder.consume(oneMiB) }
+        }
     }
 
     @Test

@@ -1,19 +1,21 @@
 package ai.paroaria.roadie.chat
 
+import ai.paroaria.roadie.ApiConnectionException
 import ai.paroaria.roadie.ApiDecodingException
 import ai.paroaria.roadie.internal.AuthorizedSender
 import ai.paroaria.roadie.internal.ChatStreamDecoder
 import ai.paroaria.roadie.internal.decodeJson
 import ai.paroaria.roadie.internal.jsonBody
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 
 /**
@@ -45,16 +47,26 @@ public class ChatResource internal constructor(private val sender: AuthorizedSen
      * pre-stream HTTP failures are THROWN; cancelling the collector cancels the
      * underlying connection.
      */
-    public fun stream(request: ChatRequest): Flow<ChatStreamEvent> = flow {
+    public fun stream(request: ChatRequest): Flow<ChatStreamEvent> = channelFlow {
         val body = jsonBody(ChatRequest.serializer(), request.copy(stream = true))
-        val response = sender.openStream(PATH, body)
-        // Cancelling the collector closes the response, unblocking a stalled read.
-        val closeOnCancel = currentCoroutineContext().job.invokeOnCompletion { response.close() }
+        val connection = sender.openStream(PATH, body)
+        // A blocking socket read cannot observe coroutine cancellation itself, so a
+        // sibling coroutine cancels the OkHttp call when this flow is cancelled —
+        // OkHttp's sanctioned primitive, which closes the socket and unblocks the read.
+        // (A completion handler on the reading coroutine would never fire, because it
+        // only runs once the body finishes — impossible while blocked in read.)
+        val canceller = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                connection.call.cancel()
+            }
+        }
         try {
-            pump(response.body.byteStream(), this)
+            pump(connection.response.body.byteStream()) { event -> send(event) }
         } finally {
-            closeOnCancel.dispose()
-            response.close()
+            canceller.cancel()
+            connection.response.close()
         }
     }.flowOn(Dispatchers.IO)
 
@@ -63,19 +75,27 @@ public class ChatResource internal constructor(private val sender: AuthorizedSen
      * appears inside a multi-byte codepoint), decoding each line, and emitting
      * events until a terminal frame or EOF.
      */
-    private suspend fun pump(input: InputStream, collector: FlowCollector<ChatStreamEvent>) {
+    private suspend fun pump(input: InputStream, emit: suspend (ChatStreamEvent) -> Unit) {
         val decoder = ChatStreamDecoder()
         val line = ByteArrayOutputStream()
         val buffer = ByteArray(READ_BUFFER_BYTES)
 
         while (true) {
             currentCoroutineContext().ensureActive()
-            val read = input.read(buffer)
+            val read = try {
+                input.read(buffer)
+            } catch (e: IOException) {
+                // A mid-stream transport failure. If the coroutine was cancelled (the
+                // read was interrupted by tearing down the call), surface cancellation;
+                // otherwise map the drop to a typed connection error.
+                currentCoroutineContext().ensureActive()
+                throw ApiConnectionException("The response stream was interrupted.", cause = e)
+            }
             if (read == -1) break
             for (i in 0 until read) {
                 val byte = buffer[i]
                 if (byte == NEWLINE) {
-                    if (emit(decoder.consume(decodeLine(line)), collector)) return
+                    if (deliver(decoder.consume(decodeLine(line)), emit)) return
                     line.reset()
                 } else {
                     line.write(byte.toInt())
@@ -88,21 +108,21 @@ public class ChatResource internal constructor(private val sender: AuthorizedSen
 
         // A final frame may arrive without a trailing newline.
         if (line.size() > 0) {
-            if (emit(decoder.consume(decodeLine(line)), collector)) return
+            if (deliver(decoder.consume(decodeLine(line)), emit)) return
         }
-        emit(decoder.flush(), collector)
+        deliver(decoder.flush(), emit)
     }
 
     /** Emits the decoder outputs; returns `true` when the stream is terminal (`[DONE]` or a yielded error). */
-    private suspend fun emit(
+    private suspend fun deliver(
         outputs: List<ChatStreamDecoder.Output>,
-        collector: FlowCollector<ChatStreamEvent>,
+        emit: suspend (ChatStreamEvent) -> Unit,
     ): Boolean {
         for (output in outputs) {
             when (output) {
                 is ChatStreamDecoder.Output.Done -> return true
                 is ChatStreamDecoder.Output.Event -> {
-                    collector.emit(output.event)
+                    emit(output.event)
                     if (output.event is ChatStreamEvent.Error) return true
                 }
             }

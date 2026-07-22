@@ -26,6 +26,7 @@ internal class ChatStreamDecoder {
     }
 
     private val dataLines = mutableListOf<String>()
+    private var dataBytes = 0
 
     /** Consumes one SSE line, returning the (usually zero) outputs it completed. */
     fun consume(line: String): List<Output> {
@@ -35,6 +36,12 @@ internal class ChatStreamDecoder {
             var value = line.substring(DATA_PREFIX_LEN)
             if (value.startsWith(" ")) value = value.substring(1) // strip one leading space
             dataLines.add(value)
+            // Bound the accumulated `data:` payload across lines: an upstream emitting
+            // `data:` lines with no blank separator would otherwise grow unbounded.
+            dataBytes += value.toByteArray(Charsets.UTF_8).size
+            if (dataBytes > MAX_BUFFERED_BYTES) {
+                throw ApiDecodingException("A streamed event exceeded the buffer limit.")
+            }
         }
         // Other SSE fields (event:, id:, retry:) are unused by the gateway.
         return emptyList()
@@ -47,6 +54,7 @@ internal class ChatStreamDecoder {
         if (dataLines.isEmpty()) return emptyList()
         val payload = dataLines.joinToString(separator = "\n")
         dataLines.clear()
+        dataBytes = 0
         if (payload == "[DONE]") return listOf(Output.Done)
         val event = parse(payload) ?: return emptyList() // unknown frame type — skip
         return listOf(Output.Event(event))
@@ -94,6 +102,13 @@ internal class ChatStreamDecoder {
 
     private companion object {
         const val DATA_PREFIX_LEN = 5 // "data:".length
+
+        /**
+         * Upper bound on a single event's accumulated `data:` payload, mirroring the
+         * gateway and TypeScript SDK's 4 MiB guard so a stream that never emits a
+         * blank separator cannot grow the buffer without limit.
+         */
+        const val MAX_BUFFERED_BYTES = 4 * 1024 * 1024
     }
 }
 
