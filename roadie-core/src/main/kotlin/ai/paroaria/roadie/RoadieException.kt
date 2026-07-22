@@ -155,8 +155,12 @@ public class InternalException internal constructor(
 
 // --- Client-side errors -----------------------------------------------------
 
-/** A network-level failure (DNS, connection refused, TLS, a mid-stream socket drop). */
-public open class ApiConnectionException internal constructor(
+/**
+ * A network-level failure (DNS, connection refused, TLS, a mid-stream socket drop).
+ * The constructor is public so a sibling SDK module (e.g. the device-auth provider)
+ * can raise the same typed transport error.
+ */
+public open class ApiConnectionException public constructor(
     message: String = "Connection error.",
     requestId: String? = null,
     cause: Throwable? = null,
@@ -168,21 +172,21 @@ public open class ApiConnectionException internal constructor(
  * seconds, so a client timeout usually means the server is still working, and a
  * blind retry would double-execute an expensive call.
  */
-public class ApiConnectionTimeoutException internal constructor(
+public class ApiConnectionTimeoutException public constructor(
     message: String = "The request timed out.",
     requestId: String? = null,
     cause: Throwable? = null,
 ) : ApiConnectionException(message, requestId, cause)
 
 /** The response body could not be decoded into the expected shape. */
-public class ApiDecodingException internal constructor(
+public class ApiDecodingException public constructor(
     message: String = "The response could not be read.",
     requestId: String? = null,
     cause: Throwable? = null,
 ) : RoadieException(message, requestId = requestId, cause = cause)
 
 /** Invalid client construction or an unavailable credential (no token could be produced). */
-public class RoadieConfigurationException internal constructor(
+public class RoadieConfigurationException public constructor(
     message: String,
     cause: Throwable? = null,
 ) : RoadieException(message, cause = cause)
