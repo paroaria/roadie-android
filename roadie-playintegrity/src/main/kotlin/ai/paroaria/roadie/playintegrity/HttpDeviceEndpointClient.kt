@@ -9,9 +9,9 @@ import ai.paroaria.roadie.roadieErrorFromResponse
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -120,8 +120,10 @@ internal class HttpDeviceEndpointClient(
         }
 
     private fun string(root: JsonObject, key: String): String =
-        root[key]?.jsonPrimitive?.content
-            ?: throw ApiDecodingException("The device auth response was missing '$key'.")
+        // `as?` (not `.jsonPrimitive`) so a present-but-non-primitive field (an object
+        // or array) maps to ApiDecodingException like a missing field, never a raw throw.
+        (root[key] as? JsonPrimitive)?.content
+            ?: throw ApiDecodingException("The device auth response field '$key' was missing or malformed.")
 
     private companion object {
         const val CHALLENGE_PATH = "v1/device/android/challenge"
@@ -138,6 +140,9 @@ internal class HttpDeviceEndpointClient(
                 .connectTimeout(config.requestTimeout.toJavaDuration())
                 .readTimeout(config.requestTimeout.toJavaDuration())
                 .writeTimeout(config.requestTimeout.toJavaDuration())
+                // Device calls are single-attempt by contract (single-use challenge) —
+                // never silently re-send on a connection failure.
+                .retryOnConnectionFailure(false)
                 .build()
     }
 }

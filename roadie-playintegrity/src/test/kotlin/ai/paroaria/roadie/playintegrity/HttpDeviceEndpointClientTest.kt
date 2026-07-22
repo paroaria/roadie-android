@@ -1,5 +1,6 @@
 package ai.paroaria.roadie.playintegrity
 
+import ai.paroaria.roadie.ApiDecodingException
 import ai.paroaria.roadie.AuthenticationException
 import ai.paroaria.roadie.InvalidRequestException
 import ai.paroaria.roadie.PermissionException
@@ -140,6 +141,14 @@ class HttpDeviceEndpointClientTest {
             json(400, """{"error":{"type":"invalid_request_error","code":"play_integrity_not_configured","message":"x"}}"""),
         )
         assertInstanceOf(InvalidRequestException::class.java, captureError { client().challenge() })
+    }
+
+    @Test
+    fun `a present-but-non-primitive field maps to a decoding error`() = runTest {
+        // `challenge` is an object, not a string — must surface as ApiDecodingException,
+        // not a raw IllegalArgumentException.
+        server.enqueue(json(201, """{"challenge":{"nested":true},"expires_in":300}"""))
+        assertInstanceOf(ApiDecodingException::class.java, captureError { client().challenge() })
     }
 
     @Test

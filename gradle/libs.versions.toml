@@ -1,5 +1,8 @@
 [versions]
-kotlin = "2.3.21"
+# Pinned to the Kotlin that AGP 9.2.1 bundles (built-in Kotlin), so :roadie-core and
+# :roadie-playintegrity share one metadata version — one minimum consumer Kotlin for
+# the published family.
+kotlin = "2.2.10"
 coroutines = "1.10.2"
 serialization = "1.8.1"
 okhttp = "5.4.0"
@@ -32,6 +35,5 @@ androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "a
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 android-library = { id = "com.android.library", version.ref = "agp" }
